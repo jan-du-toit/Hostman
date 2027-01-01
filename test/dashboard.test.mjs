@@ -8,7 +8,7 @@ test('dashboard requires system authentication, CSRF and same-origin requests',a
   const url='http://127.0.0.1:'+server.address().port;
   const call=(path,body,headers={})=>fetch(url+path,{method:body?'POST':'GET',headers:{...(body?{'Origin':url,'Content-Type':'application/json'}:{}),...headers},body:body?JSON.stringify(body):undefined});
   try{
-    let r=await call('/');assert.equal(r.status,200);assert.match(await r.text(),/Your DNS/);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+    let r=await call('/');assert.equal(r.status,200);assert.match(await r.text(),/data-page="dns"[^>]*>DNS</);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);
     assert.equal((await call('/api/state')).status,401);
     assert.equal((await call('/api/login',{username:'admin',password:'correct'},{Origin:'https://evil.test'})).status,403);
     assert.equal((await call('/api/login',{username:'admin',password:'wrong'})).status,401);

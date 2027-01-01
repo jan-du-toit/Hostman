@@ -105,4 +105,4 @@ except Exception as exc:
     sys.exit(1)
 PYBOOTSTRAP
 SOURCE="$(cat "$WORK/project-path.txt")"
-bash "$SOURCE/scripts/setup-linux.sh" --source "$SOURCE"
+bash "$SOURCE/scripts/setup-linux.sh" --source "$SOURCE" "$@"

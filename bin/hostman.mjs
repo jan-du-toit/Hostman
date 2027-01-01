@@ -5,17 +5,31 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import readline from 'node:readline/promises';
 import { bridge, system, root } from '../lib/bridge.mjs';
-import { createDnsServer, readTable, makeQuery, exchange, answerAddresses } from '../lib/dns.mjs';
+import { networkServer } from '../lib/network.mjs';
+import { readTable, makeQuery, exchange, answerAddresses } from '../lib/dns.mjs';
 import { update } from '../lib/update.mjs';
 import { uninstall } from '../lib/uninstall.mjs';
 import { paint,banner,info,success,hostTable } from '../lib/terminal.mjs';
 import { dnsSetup,checkDashboardPort } from '../lib/setup.mjs';
+import { hosting } from '../lib/hosting.mjs';
 import { serveDashboard } from '../lib/dashboard.mjs';
 
 const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));
 const help=`${paint(36,'Hostman '+pkg.version)} · ByDT Softwares · MIT License
 
 hostman                          Interactive menu
+hostman library [ID]              Catalog or GitHub details
+hostman get ID                    Save to My stuff in SQLite
+hostman my-stuff                  List your collection
+hostman install ID [OPTION]       Synapse needs a domain, Caddy needs a target ID
+  --dns-record --auto-update      Enable a .hostman address and/or daily updates
+hostman preferences ID [flags]    Set both options (omit a flag to turn it off)
+hostman dns lan                   Show LAN interfaces, clients and app settings
+hostman dns lan IP IP[=MAC] ...   Listen on a private IP for listed clients
+hostman dns lan off               Turn off LAN access
+hostman hosting                   Show state and live resource use
+hostman start|stop|restart ID     Manage a Hostman service
+hostman delete ID --yes           Remove the container, keeping volumes and My stuff
 hostman list [--all] [--json]     List managed hosts; --all includes existing hosts
 hostman add HOST IP [--group NAME] [--comment TEXT]
 hostman set HOST-OR-ID [--ip IP] [--host NEWNAME] [--group NAME] [--comment TEXT]
@@ -55,7 +69,7 @@ are under the DNS menu. hostmanager is an alias for hostman.
 function parse(args) {
   const flags={},pos=[];
   const values=new Set(['group','comment','ip','host','port','type','ref','ttl','timeout','logging']);
-  const booleans=new Set(['all','json','yes','tcp','check','help','remove-hosts']);
+  const booleans=new Set(['all','json','yes','tcp','check','help','remove-hosts','dns-record','auto-update']);
   for(let i=0;i<args.length;i++) {
     if(!args[i].startsWith('--')){pos.push(args[i]);continue;}
     const key=args[i].slice(2);
@@ -88,7 +102,15 @@ async function serve(flags) {
   const metricsDir=process.env.HOSTMAN_DATA_DIR?join(info.dataDir,'runtime'):process.platform==='win32'?join(info.dataDir,'runtime'):'/run/hostman';
   await mkdir(metricsDir,{recursive:true,mode:0o700});
   const metrics={started:new Date().toISOString(),updated:new Date().toISOString(),counts:{total:0,local:0,upstream:0,blocked:0,failed:0},queries:[]};
-  const server=await createDnsServer({...current,port,logger:m=>void log(m),onQuery:event=>{metrics.counts.total++;metrics.counts[event.source]++;if(current.config.logging!==false){metrics.queries.push(event);if(metrics.queries.length>200)metrics.queries.shift();}}});
+  const server=await networkServer({...current,dataDir:info.dataDir,port,logger:m=>void log(m),onQuery:event=>{metrics.counts.total++;metrics.counts[event.source]++;if(current.config.logging!==false){metrics.queries.push(event);if(metrics.queries.length>200)metrics.queries.shift();}}});
+  async function reloadNetwork(){
+    try{await server.update(current.table,current.config);delete metrics.networkError;}
+    catch(e){
+      if(metrics.networkError!==e.message)void log('Network listener: '+e.message);
+      metrics.networkError=e.message;
+    }
+  }
+  await reloadNetwork();
   let writingMetrics=false;
   const metricsTimer=setInterval(async()=>{if(writingMetrics)return;writingMetrics=true;try{metrics.updated=new Date().toISOString();if(current.config.logging===false)metrics.queries=[];const temporary=join(metricsDir,'dns-stats.new');await writeFile(temporary,JSON.stringify(metrics),{mode:0o600});await rename(temporary,join(metricsDir,'dns-stats.json'));}catch{}finally{writingMetrics=false;}},2000);
   await log('Hostman DNS listening on 127.0.0.1 and ::1, UDP/TCP port '+port);
@@ -97,7 +119,7 @@ async function serve(flags) {
     if(reloading)return;reloading=true;
     try {
       await access(join(info.dataDir,'transaction.json')).then(()=>{throw new Error('Hosts transaction in progress');},()=>{});
-      current=await readTable(info.dataDir,info.hostsFile);server.update(current.table,current.config);lastError='';
+      current=await readTable(info.dataDir,info.hostsFile);await reloadNetwork();lastError='';
     } catch(e) {if(e.message!==lastError && e.message!=='Hosts transaction in progress'){lastError=e.message;void log('Reload failed; keeping previous entries: '+e.message);}}
     finally{reloading=false;}
   },1000);
@@ -126,10 +148,56 @@ async function doctor(){
   try{const reply=await exchange(makeQuery('localhost'),'127.0.0.1',1000);console.log('Local DNS: responding (rcode '+(reply[3]&15)+')');}catch{console.log('Local DNS: stopped or unavailable');}
   console.log('Apps using their own DNS / browser Secure DNS can bypass system DNS.');
 }
+async function serviceAction(action,id,option,flags){
+  if(action==='delete'&&!flags.yes)throw new Error('Confirm with hostman delete '+id+' --yes. Only named volumes persist. My stuff will be kept.');
+  const interactive=process.stderr.isTTY&&!flags.json;
+  let shown=false;
+  const report=event=>{
+    const bar=value=>{
+      if(value===null)return '[··········]';
+      const count=Math.round(value/10);
+      return '['+'█'.repeat(count)+'·'.repeat(10-count)+']';
+    };
+    const eta=event.eta===null?'estimating':event.eta+'s left';
+    const line=event.label+' '+bar(event.current)+'  Total '+bar(event.overall)+' '+Math.round(event.overall)+'%  '+eta;
+    process.stderr.write('\r\x1b[2K'+line);
+    shown=true;
+  };
+  let result;
+  try{
+    result=await hosting({action,id,option,autoUpdate:Boolean(flags['auto-update']),
+      dnsRecord:Boolean(flags['dns-record']),confirm:action==='delete'&&flags.yes},interactive?report:undefined);
+  }finally{if(shown)process.stderr.write('\n');}
+  out(result,flags.json);
+}
+
 async function execute(args){
   const {pos,flags}=parse(args);if(flags.help){console.log(help);return;}
   const [cmd,...tail]=pos;
   switch(cmd){
+    case 'library':case 'my-stuff':case 'hosting':{
+      count(tail,0,cmd==='library'?1:0);
+      const catalog=await hosting({action:'catalog'});
+      if(tail.length){
+        const app=catalog.find(item=>item.id===tail[0]);
+        if(!app)throw new Error('Unknown library service.');
+        const details=await hosting({action:'details',id:app.id});
+        console.log(JSON.stringify({...app,...details},null,2));break;
+      }
+      const data=cmd==='library'?null:await hosting({action:'state',stats:cmd==='hosting'});
+      if(cmd==='hosting'&&data.error)throw new Error(data.error);
+      const rows=catalog.flatMap(({id,name,license,port})=>{
+        if(!data)return [{id,name,license}];
+        if(cmd==='my-stuff')return data.collection.includes(id)?[{id,name,license}]:[];
+        const service=data.services[id];
+        return service?[{id,state:service.state,port,...data.policies[id],...service.metrics}]:[];
+      });
+      if(flags.json)console.log(JSON.stringify(rows));else console.table(rows);
+      break;
+    }
+    case 'get':case 'preferences':case 'install':case 'start':case 'stop':case 'restart':case 'delete':
+      count(tail,1,cmd==='install'?2:1);
+      await serviceAction(cmd,tail[0],tail[1],flags);break;
     case 'help':console.log(help);break;
     case 'version':console.log(pkg.version);break;
     case 'init':count(tail,0);out(bridge('init'));break;
@@ -153,7 +221,15 @@ async function execute(args){
     case 'flush':count(tail,0);system(['flush']);break;
     case 'dns':{
       const [action,...rest]=tail;
-      if(action==='setup'){count(rest,0);await dnsSetup();}
+      if(action==='lan'){
+        const [address,...clients]=rest;
+        if(!address)console.log(JSON.stringify(await hosting({action:'lan'}),null,2));
+        else {
+          if(address==='off')count(rest,1);
+          out(await hosting({action:'lan',lan:address==='off'?null:{address,clients:clients.map(item=>item.replace('=',' '))}}));
+        }
+      }
+      else if(action==='setup'){count(rest,0);await dnsSetup();}
       else if(['status','enable','disable','start','stop','restart'].includes(action)){count(rest,0);if(action==='enable'&&process.stdin.isTTY&&!bridge('export').setupComplete)await dnsSetup();system([action]);}
       else if(action==='serve'){count(rest,0);await serve(flags);}
       else if(action==='upstream'){count(rest,1,5);out(bridge('dns-config',{upstreams:rest}));}
@@ -191,7 +267,7 @@ async function menu(){
   try {
     while(true){
       console.log(banner(pkg.version));
-      console.log(' 1 List hosts        2 Add host         3 Edit host\n 4 Remove host       5 Toggle host      6 Groups\n 7 Edit hosts file   8 Export JSON      9 Import JSON\n10 Backups/restore  11 DNS menu        12 Doctor\n13 Update          14 DNS setup       15 Dashboard\n16 Uninstall        0 Exit');
+      console.log(' 1 List hosts        2 Add host         3 Edit host\n 4 Remove host       5 Toggle host      6 Groups\n 7 Edit hosts file   8 Export JSON      9 Import JSON\n10 Backups/restore  11 DNS menu        12 Doctor\n13 Update          14 DNS setup       15 Dashboard\n16 Uninstall       17 Hosting         18 Library\n19 My stuff        20 Manage apps      0 Exit');
       try {
         const choice=await ask('hostman › ');
         if(choice==='0'||choice.toLowerCase()==='exit')break;
@@ -226,6 +302,19 @@ async function menu(){
         else if(choice==='14')await dnsSetup(rl);
         else if(choice==='15'){const action=await ask('status / enable / disable / start / stop / restart / port: ');await execute(['dashboard',action,...(action==='port'?[await ask('Dashboard port: ')]:[])]);}
         else if(choice==='16'){if(await yes('Uninstall Hostman and restore system DNS?')){await uninstall({yes:true});break;}}
+        else if(['17','18','19'].includes(choice))await execute([{'17':'hosting','18':'library','19':'my-stuff'}[choice]]);
+        else if(choice==='20'){
+          const action=await ask('get / install / start / stop / restart / delete: ');
+          if(!['get','install','start','stop','restart','delete'].includes(action))throw new Error('Unknown service action.');
+          const id=await ask('Library ID: ');
+          const option=action==='install'&&['caddy','synapse'].includes(id)?[await ask(id==='caddy'?'Running target ID: ':'Matrix server name: ')]:[];
+          if(action==='install'){
+            if(await yes('Enable daily automatic image updates?'))option.push('--auto-update');
+            if(await yes('Add '+id+'.hostman to DNS and enable HTTP routing?'))option.push('--dns-record');
+          }
+          if(action==='delete'&&!await yes('Delete the '+id+' container? Only changes in named volumes persist.'))continue;
+          await execute([action,id,...option,...(action==='delete'?['--yes']:[])]);
+        }
         else console.log('Choose a number from the menu.');
       } catch(e){console.log(paint(31,'Error: '+e.message));}
     }
