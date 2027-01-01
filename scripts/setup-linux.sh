@@ -2,9 +2,15 @@
 set -euo pipefail
 SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 UPDATING=0
+EDITION=""
+WEB_GUI=""
 while (($#)); do
   case "$1" in
     --source) [[ $# -ge 2 ]] || { echo '--source needs a path' >&2; exit 1; }; SOURCE="$2"; shift 2 ;;
+    --desktop) EDITION=desktop; shift ;;
+    --cli) EDITION=cli; shift ;;
+    --web-gui) WEB_GUI=yes; shift ;;
+    --no-web-gui) WEB_GUI=no; shift ;;
     --update) UPDATING=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -22,6 +28,30 @@ esac
 [[ -f "$SOURCE/package.json" && -f "$SOURCE/bin/hostman.mjs" ]] || { echo 'Invalid Hostman source folder.' >&2; exit 1; }
 INSTALL=/opt/hostman
 DATA=/var/lib/hostman
+source "$SOURCE/scripts/edition.sh"
+if [[ ! -t 0 ]] && ( : </dev/tty ) 2>/dev/null; then
+  choose_edition </dev/tty
+else
+  choose_edition
+fi
+if ! command -v docker >/dev/null || ! command -v dockerd >/dev/null; then
+  if [[ "$ID" == fedora ]]; then
+    dnf install -y moby-engine docker-cli
+  else
+    DEBIAN_FRONTEND=noninteractive apt-get install --no-remove -y docker.io
+  fi
+fi
+systemctl enable --now docker.service
+docker --host=unix:///var/run/docker.sock version --format 'Docker Engine {{.Server.Version}}'
+if [[ "$EDITION" == desktop ]]; then
+  if [[ "$ID" == fedora ]]; then
+    dnf install -y python3-gobject gtk3 webkit2gtk4.1
+  else
+    WEBKIT=gir1.2-webkit2-4.1
+    if ! apt-cache show "$WEBKIT" >/dev/null 2>&1; then WEBKIT=gir1.2-webkit2-4.0; fi
+    DEBIAN_FRONTEND=noninteractive apt-get install -y python3-gi gir1.2-gtk-3.0 "$WEBKIT"
+  fi
+fi
 install -d -m 755 "$INSTALL" "$INSTALL/releases" "$INSTALL/runtime" "$DATA" /usr/local/bin
 exec 9>"$INSTALL/install.lock"
 flock -x 9
@@ -97,7 +127,7 @@ PrivateTmp=true
 ReadOnlyPaths=/var/lib/hostman
 RuntimeDirectory=hostman
 RuntimeDirectoryMode=0750
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 UMask=0022
 
 [Install]
@@ -114,7 +144,8 @@ if [[ ! -e /etc/pam.d/hostman ]]; then
 fi
 cat > /etc/systemd/system/hostman-dashboard.service <<'UNIT'
 [Unit]
-Description=ByDT Hostman authenticated DNS controller
+Description=ByDT Hostman local dashboard
+Wants=docker.service
 After=network.target
 
 [Service]
@@ -132,6 +163,30 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 UNIT
+cat > /etc/systemd/system/hostman-app-updates.service <<'UNIT'
+[Unit]
+Description=Update opted-in Hostman containers
+After=docker.service network-online.target
+ConditionPathExists=/var/lib/hostman/library.sqlite3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/hostman/current/python/maintenance.py
+TimeoutStartSec=6h
+UMask=0077
+UNIT
+cat > /etc/systemd/system/hostman-app-updates.timer <<'UNIT'
+[Unit]
+Description=Daily Hostman app update check
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=30m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
 if command -v restorecon >/dev/null; then restorecon -RF "$INSTALL" "$DATA" /usr/local/bin/hostman /etc/systemd/system/hostman-dns.service; fi
 systemctl daemon-reload
 if ((WAS_ACTIVE)); then
@@ -145,13 +200,47 @@ if ((WAS_ACTIVE)); then
     exit 1
   fi
 fi
+systemctl enable --now hostman-app-updates.timer
+if [[ -n "$WEB_GUI" ]]; then
+  "$NODE" --input-type=module - "$STAGE" "$WEB_GUI" <<'CONFIG'
+const {bridge}=await import(process.argv[2]+'/lib/bridge.mjs');
+const {checkDashboardPort}=await import(process.argv[2]+'/lib/setup.mjs');
+const {dashboard}=bridge('export');
+const enabled=process.argv[3]==='yes';
+if(enabled&&!dashboard.enabled)await checkDashboardPort(dashboard.port);
+if(enabled!==dashboard.enabled)bridge('dashboard-config',{enabled});
+CONFIG
+fi
+printf '%s\n' "$EDITION" > "$INSTALL/edition"
+LAUNCHER=/usr/local/share/applications/bydt-hostman.desktop
+if [[ "$EDITION" == desktop ]]; then
+  install -d -m 755 /usr/local/share/applications
+  cat > "$LAUNCHER" <<'APP'
+[Desktop Entry]
+Type=Application
+Name=Hostman
+Comment=Manage local Docker services
+Exec=/usr/bin/python3 -I /opt/hostman/current/python/desktop.py
+Icon=/opt/hostman/current/dashboard/bydt-logo.png
+Terminal=false
+Categories=System;Network;
+APP
+  chmod 644 "$LAUNCHER"
+else
+  rm -f -- "$LAUNCHER"
+fi
 DASH_ENABLED="$("$NODE" -e 'const s=JSON.parse(require("fs").readFileSync("/var/lib/hostman/state.json","utf8")); process.stdout.write(s.dashboard?.enabled?"yes":"no")')"
 if [[ "$DASH_ENABLED" == yes ]]; then
   systemctl enable hostman-dashboard.service
   if ((DASH_ACTIVE)); then systemctl restart hostman-dashboard.service; else systemctl start hostman-dashboard.service; fi
+  /usr/bin/python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from system import dashboard_probe; dashboard_probe()' "$STAGE/python"
+else
+  systemctl disable --now hostman-dashboard.service
 fi
 if [[ -n "$PREVIOUS" ]]; then printf '%s\n' "$PREVIOUS" > "$INSTALL/previous.txt"; fi
 echo 'Hostman installed. Run hostman, or sudo hostman for editing.'
 echo 'Old command files, if present, were saved in:' "$LINK_BACKUP"
-echo 'First-time DNS/controller setup: sudo hostman dns setup'
-echo 'Dashboard defaults to localhost:8090 and authenticates system administrator accounts.'
+echo "Hostman $EDITION installed. Run sudo hostman library to browse services."
+if [[ "$DASH_ENABLED" == yes ]]; then
+  echo "Open http://localhost:$("$NODE" -p "require('/var/lib/hostman/state.json').dashboard.port") and sign in as a system administrator."
+fi

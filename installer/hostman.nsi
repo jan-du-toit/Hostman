@@ -9,16 +9,16 @@ Unicode true
 !ifndef OUTPUT_FILE
   !define OUTPUT_FILE "windows-installer.exe"
 !endif
-Name "Hostman 1.2.0 — ByDT Softwares"
+Name "Hostman 2.1.0 — ByDT Softwares"
 OutFile "${OUTPUT_FILE}"
 InstallDir "$PROGRAMFILES64\Hostman"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
-VIProductVersion "1.2.0.0"
+VIProductVersion "2.1.0.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Hostman"
 VIAddVersionKey /LANG=1033 "CompanyName" "ByDT Softwares"
 VIAddVersionKey /LANG=1033 "FileDescription" "Hostman Installer"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.2.0.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "2.1.0.0"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright 2026 ByDT Softwares — MIT License"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Install Hostman"
@@ -63,7 +63,7 @@ Section "Hostman" SEC_HOSTMAN
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   SetRegView 64
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ByDT-Hostman" "DisplayName" "Hostman"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ByDT-Hostman" "DisplayVersion" "1.2.0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ByDT-Hostman" "DisplayVersion" "2.1.0"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ByDT-Hostman" "Publisher" "ByDT Softwares"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ByDT-Hostman" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\ByDT-Hostman" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'

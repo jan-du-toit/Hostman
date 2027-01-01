@@ -1,20 +1,24 @@
-# Publish Hostman 1.2.0
+# Publish Hostman 2.1.0
 
-Publish a **stable GitHub Release**, mark it **Latest**, and attach:
+For local Linux packages run `python3 installer/build-linux.py OUTPUT_DIRECTORY`
+from a checkout. Each ZIP contains a setup script with its edition selected.
+Distribute these standalone packages separately from the updater. The updater
+expects one universal ZIP. Put the two edition packages in separate downloads
+outside the latest Release assets to avoid ambiguous ZIP selection.
+
+For the updater, publish a **stable GitHub Release**, mark it **Latest**, and attach:
 
 | File | Use |
 | --- | --- |
-| Hostman-v1.2.0.zip | Complete update/install project payload |
+| Hostman-v2.1.0.zip | Complete update/install project payload |
 | windows-installer.exe | Windows executable installer |
 | linux-installer.sh | Fedora/Ubuntu latest-Release bootstrap |
 
-The Release tag should be `v1.2.0`, matching package.json. Never attach only the
-files that changed; the updater needs the full project. The supplied source ZIP
-already has the correct structure. If multiple ZIPs are attached, give platform
+The Release tag should be `v2.1.0`, matching package.json. Never attach only the
+files that changed; the updater needs the full project. Include the full docs directory with the license notices. If multiple ZIPs are attached, give platform
 ones clear `linux`/`windows` names and keep the universal ZIP named Hostman-vX.Y.Z.zip.
 
-No Release or source commit is published by this task. Upload the provided files
-before testing the live latest-Release URLs.
+Verify the uploaded files before distributing the latest Release URLs.
 
 Your website can use stable download URLs:
 
@@ -36,7 +40,7 @@ Python prerequisites. Git is no longer needed. The EXE is unsigned. It registers
 Installed Apps and Start Menu entries plus independent DNS and controller startup
 tasks. DNS and the controller remain opt-in through `hostman dns setup`.
 
-After installing, run the DNS setup wizard from an Administrator/root terminal.
+Run the DNS setup wizard only if you need local DNS.
 The controller uses existing OS administrator accounts and real passwords; it
 does not create separate accounts or store a password database.
 
