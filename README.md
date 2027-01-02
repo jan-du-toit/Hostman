@@ -1,157 +1,82 @@
 # Hostman
 
-**ByDT Softwares · Version 1.2.0 · MIT License**
+**Linux hosts, DNS and reverse proxy management for Ubuntu and Fedora.**
 
-Hostman lets you give devices and local websites easy-to-remember names, organise
-those names into groups, and manage DNS on your computer. Use the terminal menu
-or the optional browser dashboard—no programming experience is needed.
+Give local services readable names, check how applications resolve them, and route
+HTTP requests to the right port. Hostman works in a terminal or through a desktop
+dashboard. Both editions use the same hosts records and service settings.
 
-For example, you can make `files.test` point to a device on your network instead
-of typing its IP address each time. Hostman changes how a name is found; it does
-not create a website or start the service on that device.
+## Install 2.1.1
 
-## Install Hostman
+Open **Releases** on GitHub and select **Hostman v2.1.1**. Pick one edition and
+one installation method. The standalone scripts download the matching ZIP and
+check its size, SHA-256 digest and package version before installation.
 
-You need an administrator account and an internet connection for installation.
+| Edition | Best for | Full package | Standalone installer |
+| --- | --- | --- | --- |
+| CLI | Servers and terminal users | `Hostman-v2.1.1-CLI.zip` | `install-cli.sh` |
+| Desktop | Workstations with a graphical session | `Hostman-v2.1.1-Desktop.zip` | `install-desktop.sh` |
 
-### Windows
+For a ZIP, extract it and open a terminal in the extracted folder. For a
+standalone installer, open a terminal in the download folder. Check the SHA-256
+value in the release notes and review the script before running it.
 
-1. Download [windows-installer.exe](https://github.com/jan-du-toit/Hostman/releases/latest/download/windows-installer.exe) from the official Hostman release.
-2. Open the installer and approve the Windows administrator prompt.
-3. Follow the setup screens. Missing required software is installed automatically
-   when Windows App Installer is available.
-4. Open a **new** Terminal or PowerShell window after installation.
-
-Hostman supports 64-bit Windows 10 and 11. The installer is unsigned, so Windows
-may show an unknown-publisher notice. Use the download from the official
-[ByDT Softwares Hostman repository](https://github.com/jan-du-toit/Hostman).
-
-### Fedora or Ubuntu
-
-Open Terminal, paste this command and press Enter:
+**CLI**
 
 ```bash
-curl -fsSL https://github.com/jan-du-toit/Hostman/releases/latest/download/linux-installer.sh | sudo bash
+sudo bash install-cli.sh
+hostman version
 ```
 
-Enter your computer's password if prompted. Linux does not show characters while
-you type a password; this is normal. The installer downloads the latest version
-and installs the software it needs.
-
-The installer supports standard Fedora installations and Ubuntu 22.04/24.04.
-See the [installation guide](docs/INSTALLERS.md) for requirements and other ways
-to install.
-
-## Open the menu
-
-On Windows, right-click Terminal or PowerShell and choose **Run as administrator**,
-then enter:
-
-```powershell
-hostman
-```
-
-On Fedora or Ubuntu, enter:
+**Desktop**
 
 ```bash
-sudo hostman
+bash install-desktop.sh
 ```
 
-Choose an option by typing its number. You can add, edit, enable, disable and
-remove names, manage groups, check your setup, update Hostman or uninstall it.
-The menu stays open until you choose Exit.
+Start Desktop as your normal user. Choose **Included package** in the extracted
+ZIP or use the download option in the standalone script. Approve the system
+prompt, then open **Hostman** from the applications menu.
 
-You can run `hostman list` or `hostman help` without administrator access. Changes
-to your computer's hosts or DNS settings need administrator access.
+Both editions require a running systemd installation, Bash, Python 3.9+, CA
+certificates and administrator access. Setup uses an installed Node.js 22+ or
+downloads a verified Node.js 22 runtime. Desktop uses Tk, Polkit and Chromium.
+Internet access is required for downloads and any missing dependencies.
 
-## Set up DNS and the dashboard
+## Try a local hostname
 
-DNS is the system that turns names into addresses. Hostman's optional DNS mode
-checks your local names and blocking rules, then asks another DNS server about
-names it does not know. Installing Hostman does not switch this mode on.
-
-On Fedora or Ubuntu:
+For a development server already listening on port 3000, run the following.
 
 ```bash
-sudo hostman dns setup
+sudo hostman add app.test 127.0.0.1
+hostman doctor app.test --port 3000
 ```
 
-On Windows, use an Administrator terminal:
+Open [app.test:3000](http://app.test:3000) in your browser. To remove the entry,
+run `sudo hostman remove app.test`.
 
-```powershell
-hostman dns setup
-```
+## Everyday tasks
 
-The setup questions cover:
-
-- **Upstream servers:** the DNS servers used for other names. Press Enter to keep
-  the suggested addresses if you do not need a particular network DNS server.
-- **TTL:** how long other software may remember a local DNS answer. Keep the
-  suggested value if you are unsure.
-- **Query activity:** whether to keep a short list of recent DNS lookups.
-- **Dashboard:** answer `y` if you want to manage DNS in your browser.
-- **Dashboard port:** press Enter to use `8090`, or choose a different number.
-- **DNS priority:** answer `y` to use Hostman for normal DNS lookups on this computer.
-
-If you enabled the dashboard, open **http://localhost:8090** on the same computer.
-Sign in with your **system administrator username and password**. On Windows,
-use your account password, not your Windows Hello PIN.
-
-The dashboard lets you manage names, groups, upstream servers, blocking rules and
-DNS controls. It also shows recent activity when query logging is enabled. You
-can rerun the setup command whenever you want to change your choices.
-
-## Common commands
-
-These examples use Windows syntax. On Fedora or Ubuntu, add `sudo` before commands
-that change settings. You can also perform these tasks from the menu.
-
-| What you want to do | Command |
+| Task | Command |
 | --- | --- |
-| See your names and addresses | `hostman list` |
-| See all hosts-file entries | `hostman list --all` |
-| Add a name for a network device | `hostman add files.test 192.168.1.50` |
-| Change its address | `hostman set files.test --ip 192.168.1.60` |
-| Temporarily turn off a name | `hostman disable files.test` |
-| Turn it back on | `hostman enable files.test` |
-| Remove a name | `hostman remove files.test` |
-| Check your installation | `hostman doctor` |
-| Check for an update | `hostman update --check` |
-| Install the latest update | `hostman update` |
-| Remove Hostman | `hostman uninstall` |
-| See every command | `hostman help` |
+| Review managed records | `hostman list` |
+| Configure local DNS and blocking | `sudo hostman dns setup` |
+| Route a local HTTP hostname | `sudo hostman proxy add api.test http://127.0.0.1:3000` |
+| Check the local Tailscale client | `hostman tailscale status` |
+| Follow service errors | `sudo hostman log -error -tail` |
+| See all commands | `hostman help` |
 
-Replace the sample IP addresses with the addresses of your own devices. For
-custom local names, use an ending such as `.test` to avoid replacing a real
-website's address.
+The dashboard listens on [127.0.0.1:8090](http://127.0.0.1:8090) by default.
+Sign in with a Linux administrator account. On a fresh CLI installation, enable
+the optional dashboard with `sudo hostman dashboard enable`. System DNS changes
+only when you enable DNS priority.
 
-## Updates and backups
+## Updates and support
 
-`hostman update` checks the latest published Hostman release and asks before
-installing it. Your names, groups, settings and backups are kept. You cannot use
-this command to choose an older version.
+Back up your hosts file and settings before upgrading. Use the same edition as
+your current installation. Run `hostman update --check` on a GitHub release
+build, then follow the [update instructions](USER-GUIDE.md#update-and-uninstall).
 
-Hostman automatically backs up changes to your hosts and saved settings. Restore
-only when you want to return to an earlier state: a backup restores the **whole
-hosts file and Hostman's saved settings**, not just one name. The
-[user guide](docs/USER_GUIDE.md) explains how to export and restore your work.
+[User guide](USER-GUIDE.md) · [Release notes](RELEASE-NOTES.md) · [Build and publish](PUBLISHING.md)
 
-## Remove Hostman
-
-Run `hostman uninstall` from an Administrator terminal on Windows, or
-`sudo hostman uninstall` on Fedora/Ubuntu. Confirm when asked.
-
-Hostman restores the previous DNS settings before removing itself. Your saved
-hosts entries and backups remain unless you choose to remove managed entries
-with `--remove-hosts`. Windows users can also remove Hostman through
-**Settings → Apps → Installed apps**.
-
-## More help
-
-- [Installation guide](docs/INSTALLERS.md)
-- [User guide: names, groups, DNS and the dashboard](docs/USER_GUIDE.md)
-- [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [What's new](CHANGELOG.md)
-- [Report a problem](https://github.com/jan-du-toit/Hostman/issues)
-
-Hostman is made by **ByDT Softwares** and distributed under the [MIT License](LICENSE).
+[ByDT Softwares](mailto:info@bydt-softwares.co.za) · [MIT license](LICENSE)

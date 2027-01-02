@@ -1,0 +1,533 @@
+#!/bin/sh
+""":"
+# One distributable file: shell bootstrap followed by the complete Python GUI.
+set -eu
+case "${1:-}" in
+    --help|-h|--release-info|--headless|--worker) exec /usr/bin/python3 -I "$0" "$@" ;;
+esac
+if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import tkinter' >/dev/null 2>&1; then
+    command -v pkexec >/dev/null 2>&1 || { echo 'Install Python 3 and Tk first: Fedora: sudo dnf install python3-tkinter; Ubuntu: sudo apt install python3-tk' >&2; exit 1; }
+    pkexec /bin/sh -c '
+        set -eu
+        . /etc/os-release
+        case "$ID" in
+          fedora) dnf install -y python3 python3-tkinter ;;
+          ubuntu) apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-tk ;;
+          *) echo "Hostman supports Fedora and Ubuntu." >&2; exit 1 ;;
+        esac
+    '
+fi
+exec /usr/bin/python3 -I "$0" "$@"
+": """
+from __future__ import annotations
+import argparse
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import pwd
+import queue
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+
+REPO=''
+EDITION='Desktop'
+PINNED_TAG=None
+API='https://api.github.com/repos/'+REPO
+INSTALL=Path('/opt/hostman')
+DATA=Path('/var/lib/hostman')
+HOSTS_FILE=Path('/etc/hosts')
+SYSTEMD_DIR=Path('/etc/systemd/system')
+COMMAND_DIR=Path('/usr/local/bin')
+MENU_FILE=Path('/usr/share/applications/hostman.desktop')
+ICON_FILE=Path('/usr/share/icons/hicolor/scalable/apps/hostman.svg')
+PAM_FILE=Path('/etc/pam.d/hostman')
+MAX_ZIP=100*1024*1024
+MAX_EXTRACT=200*1024*1024
+UNITS=('hostman-dns.service','hostman-dashboard.service','hostman-proxy.service')
+ITEMS=('app','assets','installer','launcher','scripts','services')
+SELF=Path(__file__).resolve()
+
+def version(value):
+    if not re.fullmatch(r'v?\d+\.\d+\.\d+',value or ''): raise ValueError('Version must be x.y.z.')
+    return tuple(map(int,value.lstrip('v').split('.')))
+
+def emit(kind,text='',**fields):
+    print(json.dumps({'kind':kind,'text':text,**fields}),flush=True)
+
+def run(args,check=True):
+    child=subprocess.Popen(list(map(str,args)),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
+        env={**os.environ,'DEBIAN_FRONTEND':'noninteractive','PYTHONUTF8':'1'})
+    for line in child.stdout: emit('log',line.rstrip())
+    code=child.wait()
+    if code and check: raise RuntimeError('Command failed: '+str(args[0])+' (exit '+str(code)+'). See the installation log.')
+    return code
+
+def download(url,limit=MAX_ZIP,destination=None):
+    if not url.startswith('https://'): raise ValueError('Downloads require HTTPS.')
+    req=urllib.request.Request(url,headers={'User-Agent':'ByDT-Hostman-Linux-Installer','Accept':'application/vnd.github+json'})
+    with urllib.request.urlopen(req,timeout=45) as response:
+        if not response.url.startswith('https://'): raise ValueError('Insecure download redirect rejected.')
+        if int(response.headers.get('Content-Length','0'))>limit: raise ValueError('Download exceeds the size limit.')
+        chunks=[];size=0;digest=hashlib.sha256()
+        output=Path(destination).open('wb') if destination else None
+        try:
+            while chunk:=response.read(65536):
+                size+=len(chunk)
+                if size>limit: raise ValueError('Download exceeds the size limit.')
+                digest.update(chunk)
+                if output: output.write(chunk)
+                else: chunks.append(chunk)
+        finally:
+            if output: output.close()
+        return {'size':size,'sha256':digest.hexdigest()} if destination else b''.join(chunks)
+
+def api(path):
+    if not REPO:
+        raise ValueError('Online updates need a configured GitHub repository. Use the published installer or install from the extracted ZIP.')
+    return json.loads(download(API+path,8*1024*1024))
+
+def select_asset(release):
+    tag=release['tag_name']
+    numbers=version(tag)
+    name='Hostman-v'+tag.lstrip('v')+'-'+EDITION+'.zip'
+    names={name}
+    if EDITION=='Desktop' and numbers<(2,1,1):
+        names.update({'Hostman-v'+tag.lstrip('v')+'-Linux.zip','Hostman-Linux.zip'})
+    choices=[a for a in release.get('assets',[]) if a.get('state')=='uploaded'
+             and a.get('name') in names and 0<a.get('size',0)<=MAX_ZIP]
+    if len(choices)!=1:
+        raise ValueError('Expected exactly one uploaded '+name+' on this release.')
+    asset=choices[0]
+    expected='https://github.com/'+REPO+'/releases/download/'+tag+'/'+asset['name']
+    if not REPO or asset.get('browser_download_url')!=expected:
+        raise ValueError('Invalid GitHub release download address.')
+    return asset
+
+def select_release(releases,contains=None):
+    candidates=[]
+    for release in releases:
+        if release.get('draft') or release.get('prerelease'): continue
+        try: ver=version(release.get('tag_name'))
+        except ValueError: continue
+        if ver<(2,0,0): continue
+        target=str(release.get('target_commitish','')).lower()
+        if target!='linux' and not (contains and contains(release)): continue
+        candidates.append(release)
+    if not candidates: raise ValueError('No stable Hostman v2 Linux release is published yet. From the full ZIP, select Included package. For online installs, publish a v2 release targeting the linux branch.')
+    selected=max(candidates,key=lambda r:(r.get('published_at') or '',version(r['tag_name'])))
+    return selected,select_asset(selected)
+
+def latest_release():
+    if PINNED_TAG:
+        release=api('/releases/tags/'+PINNED_TAG)
+        if release.get('tag_name')!=PINNED_TAG or release.get('draft') or release.get('prerelease'):
+            raise ValueError('Expected a published stable release for '+PINNED_TAG)
+        return release,select_asset(release)
+    releases=[]
+    for page in range(1,6):
+        batch=api('/releases?per_page=100&page='+str(page))
+        if not isinstance(batch,list): raise ValueError('GitHub returned unexpected release metadata.')
+        releases.extend(batch)
+        if len(batch)<100: break
+    def contains(release):
+        tag=urllib.parse.quote(release['tag_name'],safe='')
+        try: result=api('/compare/'+tag+'...linux')
+        except urllib.error.HTTPError as exc:
+            if exc.code==404: return False
+            raise
+        return result.get('status') in ('ahead','identical')
+    return select_release(releases,contains)
+
+def validate_source(root):
+    root=Path(root)
+    package=json.loads((root/'app/package.json').read_text())
+    if package.get('name')!='@bydt-softwares/hostman' or version(package.get('version'))<(2,0,0) or package.get('os')!=['linux']:
+        raise ValueError('This is not a Hostman v2 Linux package.')
+    for name in ('app/bin/hostman.mjs','app/lib/bridge.mjs','app/lib/proxy.mjs','app/python/hosts.py',
+                 'launcher/hostman-gui.py','scripts/linux-links.sh','scripts/uninstall-linux.sh','assets/hostman.svg',
+                 'services/hostman-dns.service','services/hostman-dashboard.service','services/hostman-proxy.service',
+                 'installer/linux-installer.run','app/LICENSE'):
+        if not (root/name).is_file(): raise ValueError('Incomplete Linux package: '+name)
+    return {'root':str(root),'version':package['version']}
+
+def safe_extract(archive,destination):
+    destination=Path(destination).resolve();destination.mkdir(parents=True,exist_ok=True)
+    if any(destination.iterdir()): raise ValueError('Extraction directory must be empty.')
+    with zipfile.ZipFile(archive) as z:
+        infos=z.infolist()
+        if len(infos)>10000 or sum(i.file_size for i in infos)>MAX_EXTRACT: raise ValueError('Release ZIP exceeds extraction limits.')
+        seen=set()
+        for item in infos:
+            name=item.filename.replace('\\','/');parts=PurePosixPath(name).parts
+            if not parts or name.startswith('/') or any(p in ('..','.') or ':' in p or '\0' in p for p in parts): raise ValueError('Unsafe archive path.')
+            key='/'.join(parts).casefold()
+            if key in seen: raise ValueError('Duplicate archive path.')
+            seen.add(key)
+            if stat.S_IFMT(item.external_attr>>16) not in (0,stat.S_IFREG,stat.S_IFDIR): raise ValueError('Archive links or devices are not allowed.')
+            target=destination.joinpath(*parts)
+            if not target.resolve().is_relative_to(destination): raise ValueError('Archive path escapes destination.')
+            if item.is_dir(): target.mkdir(parents=True,exist_ok=True);continue
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with z.open(item) as src,target.open('xb') as dst: shutil.copyfileobj(src,dst,65536)
+    candidates=[]
+    for manifest in destination.rglob('app/package.json'):
+        try:
+            if json.loads(manifest.read_text()).get('name')=='@bydt-softwares/hostman': candidates.append(manifest.parent.parent)
+        except (ValueError,UnicodeError): pass
+    if len(candidates)!=1: raise ValueError('ZIP must contain exactly one Hostman Linux project.')
+    return validate_source(candidates[0])
+
+def copy_source(source,target):
+    source=Path(source);total=0;count=0
+    for item in ITEMS:
+        for file in (source/item).rglob('*'):
+            count+=1
+            if file.is_symlink() or not (file.is_file() or file.is_dir()): raise ValueError('Source package contains links or special files.')
+            if file.is_file(): total+=file.stat().st_size
+    if count>10000 or total>MAX_EXTRACT: raise ValueError('Source package is too large.')
+    target.mkdir(parents=True,exist_ok=True)
+    for item in ITEMS:
+        if (source/item).is_symlink(): raise ValueError('Source directory cannot be a symlink.')
+        shutil.copytree(source/item,target/item)
+    return validate_source(target)
+
+def atomic_text(path,text,mode=0o644):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    if path.is_symlink(): raise ValueError('Refusing to overwrite symlink: '+str(path))
+    fd,temporary=tempfile.mkstemp(prefix='.hostman-',dir=path.parent)
+    try:
+        with os.fdopen(fd,'w') as f: f.write(text);f.flush();os.fsync(f.fileno())
+        os.chmod(temporary,mode);os.replace(temporary,path)
+    finally:
+        if os.path.exists(temporary): os.unlink(temporary)
+
+def os_id():
+    return dict(line.strip().split('=',1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line).get('ID','').strip('"')
+
+def dependencies(distro):
+    emit('progress','Installing Chromium and system requirements…',percent=25)
+    if distro=='fedora': run(['dnf','install','-y','chromium','python3','python3-tkinter','polkit','xdg-user-dirs','desktop-file-utils','ca-certificates'])
+    else:
+        run(['apt-get','update']);run(['apt-get','install','-y','python3','python3-tk','pkexec','xdg-user-dirs','desktop-file-utils','ca-certificates','snapd'])
+        if not (shutil.which('chromium') or shutil.which('chromium-browser') or Path('/snap/bin/chromium').exists()):
+            run(['systemctl','enable','--now','snapd.socket']);run(['snap','install','chromium'])
+    browser=next((shutil.which(x) for x in ('chromium','chromium-browser') if shutil.which(x)),None)
+    if not browser and not Path('/snap/bin/chromium').exists(): raise RuntimeError('Chromium installation did not provide a launcher.')
+
+def node_runtime(work):
+    emit('progress','Checking the Node.js runtime…',percent=45)
+    INSTALL.joinpath('runtime').mkdir(parents=True,exist_ok=True)
+    for candidate in (Path('/usr/bin/node'),INSTALL/'runtime/node'):
+        if candidate.is_file():
+            r=subprocess.run([str(candidate),'-e','process.exit(Number(process.versions.node.split(".")[0])>=22?0:1)'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            if not r.returncode:
+                if candidate==Path('/usr/bin/node'):
+                    new=INSTALL/'runtime/.node-new';new.unlink(missing_ok=True);new.symlink_to(candidate);os.replace(new,INSTALL/'runtime/node')
+                return INSTALL/'runtime/node'
+    arch={'x86_64':'x64','aarch64':'arm64','arm64':'arm64'}.get(platform.machine())
+    if not arch: raise ValueError('Automatic runtime installation supports x86_64 and ARM64.')
+    base='https://nodejs.org/dist/latest-v22.x'
+    sums=download(base+'/SHASUMS256.txt',1024*1024).decode()
+    match=re.search(r'^([a-f0-9]{64})\s+(node-v22\.\d+\.\d+-linux-'+arch+r'\.tar\.xz)$',sums,re.M)
+    if not match: raise RuntimeError('Cannot locate the official Node.js checksum.')
+    checksum,name=match.groups();archive=work/name;meta=download(base+'/'+name,100*1024*1024,archive)
+    if meta['sha256']!=checksum: raise RuntimeError('Node.js download checksum mismatch.')
+    (INSTALL/'runtime/.node-new').unlink(missing_ok=True)
+    with tarfile.open(archive,'r:xz') as tar:
+        member=tar.getmember(name.removesuffix('.tar.xz')+'/bin/node')
+        if not member.isfile() or member.size>150*1024*1024: raise ValueError('Invalid Node.js runtime archive.')
+        with tar.extractfile(member) as src,(INSTALL/'runtime/.node-new').open('wb') as dst: shutil.copyfileobj(src,dst)
+    os.chmod(INSTALL/'runtime/.node-new',0o755);os.replace(INSTALL/'runtime/.node-new',INSTALL/'runtime/node')
+    run([INSTALL/'runtime/node','--version']);return INSTALL/'runtime/node'
+
+def is_active(unit):
+    return subprocess.run(['systemctl','is-active','--quiet',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+
+def is_enabled(unit):
+    return subprocess.run(['systemctl','is-enabled','--quiet',unit],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0
+
+def link_current(destination):
+    temp=INSTALL/'.current-new';temp.unlink(missing_ok=True);temp.symlink_to(destination);os.replace(temp,INSTALL/'current')
+
+def file_snapshot(path):
+    path=Path(path)
+    if path.is_symlink(): return {'link':os.readlink(path)}
+    if path.is_file(): return {'bytes':path.read_bytes(),'mode':path.stat().st_mode&0o777}
+    if path.exists(): raise ValueError('Refusing to replace directory: '+str(path))
+    return None
+
+def restore_snapshot(path,data):
+    path=Path(path);path.unlink(missing_ok=True)
+    if data is None: return
+    if 'link' in data: path.symlink_to(data['link'])
+    else: path.write_bytes(data['bytes']);path.chmod(data['mode'])
+
+def desktop_entry():
+    return '[Desktop Entry]\nType=Application\nVersion=1.0\nName=Hostman\nComment=Manage hosts, DNS and reverse proxy routes\nExec=/usr/local/bin/hostman-gui\nTryExec=/usr/local/bin/hostman-gui\nIcon=hostman\nTerminal=false\nCategories=Network;\nKeywords=hosts;DNS;proxy;network;ByDT;\nStartupNotify=true\nStartupWMClass=hostman\nX-Hostman=true\n'
+
+def install_source(source,work,distro,port=None):
+    emit('progress','Preparing Hostman v2…',percent=55)
+    for folder in (INSTALL,DATA):
+        if folder.is_symlink(): raise ValueError(str(folder)+' must not be a symlink.')
+        folder.mkdir(parents=True,exist_ok=True)
+    DATA.chmod(0o755)
+    SYSTEMD_DIR.mkdir(parents=True,exist_ok=True);COMMAND_DIR.mkdir(parents=True,exist_ok=True);PAM_FILE.parent.mkdir(parents=True,exist_ok=True)
+    for directory in (INSTALL/'releases',INSTALL/'runtime'):
+        if directory.is_symlink(): raise ValueError(str(directory)+' must not be a symlink.')
+        directory.mkdir(parents=True,exist_ok=True)
+    node=node_runtime(work)
+    info=validate_source(source);stage=INSTALL/'releases'/('v'+info['version']+'-'+uuid.uuid4().hex[:10])
+    copy_source(source,stage)
+    for path in stage.rglob('*'):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+        if path.suffix in ('.sh','.run') or path.name in ('hostman-gui.py','hostman.mjs'): path.chmod(0o755)
+    for module in (stage/'app/lib').glob('*.mjs'): run([node,'--check',module])
+    run([node,'--check',stage/'app/bin/hostman.mjs'])
+    backup=DATA/'install-backups'/(time.strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8]);backup.mkdir(parents=True,exist_ok=True,mode=0o700)
+    shutil.copy2(HOSTS_FILE,backup/'hosts')
+    if (DATA/'state.json').exists(): shutil.copy2(DATA/'state.json',backup/'state.json')
+    for name in ('dns-system.json','transaction.json'):
+        if (DATA/name).exists(): shutil.copy2(DATA/name,backup/name)
+    previous=(INSTALL/'current').resolve() if (INSTALL/'current').exists() else None
+    if previous and not previous.is_relative_to(INSTALL): raise ValueError('Existing Hostman release points outside /opt/hostman.')
+    states={u:{'active':is_active(u),'enabled':is_enabled(u)} for u in UNITS}
+    paths=[SYSTEMD_DIR/u for u in UNITS]+[COMMAND_DIR/n for n in ('hostman','hostmanager','hostman-gui')]+[MENU_FILE,ICON_FILE,PAM_FILE]
+    saved={path:file_snapshot(path) for path in paths}
+    try:
+        emit('progress','Stopping and replacing the previous installation…',percent=65)
+        for unit in UNITS: run(['systemctl','stop',unit],check=False)
+        if subprocess.run(['getent','group','hostman'],stdout=subprocess.DEVNULL).returncode: run(['groupadd','--system','hostman'])
+        if subprocess.run(['id','hostman'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode: run(['useradd','--system','--gid','hostman','--home-dir','/nonexistent','--shell','/usr/sbin/nologin','hostman'])
+        link_current(stage)
+        run([node,stage/'app/bin/hostman.mjs','init'])
+        fields={'op':'dashboard-config','enabled':True}
+        if port is not None: fields['port']=port
+        configured=subprocess.run(['/usr/bin/python3',str(stage/'app/python/hosts.py')],input=json.dumps(fields),capture_output=True,text=True)
+        result=json.loads(configured.stdout)
+        if configured.returncode or not result.get('ok'): raise ValueError(result.get('error','Dashboard setup failed.'))
+        state=json.loads((DATA/'state.json').read_text());(DATA/'state.json').chmod(0o644)
+        link_backup=backup/'commands';link_backup.mkdir(exist_ok=True)
+        run(['bash','-e','-c','source "$1"; hostman_install_commands /usr/local/bin /opt/hostman "$2"','hostman-install',stage/'scripts/linux-links.sh',link_backup])
+        gui=COMMAND_DIR/'hostman-gui';gui.unlink(missing_ok=True)
+        atomic_text(gui,'#!/bin/sh\nexec /usr/bin/python3 /opt/hostman/current/launcher/hostman-gui.py "$@"\n',0o755)
+        for unit in UNITS:
+            path=SYSTEMD_DIR/unit;path.unlink(missing_ok=True);shutil.copy2(stage/'services'/unit,path)
+        pam=PAM_FILE;pam.unlink(missing_ok=True)
+        atomic_text(pam,'auth include system-auth\naccount include system-auth\n' if distro=='fedora' else '@include common-auth\n@include common-account\n')
+        menu=MENU_FILE;menu.unlink(missing_ok=True);atomic_text(menu,desktop_entry())
+        icon=ICON_FILE;icon.parent.mkdir(parents=True,exist_ok=True);icon.unlink(missing_ok=True);shutil.copy2(stage/'assets/hostman.svg',icon)
+        if shutil.which('restorecon'): run(['restorecon','-RF',INSTALL,DATA,Path('/etc/systemd/system/hostman-dns.service'),Path('/etc/systemd/system/hostman-dashboard.service'),Path('/etc/systemd/system/hostman-proxy.service'),gui,menu,icon])
+        if shutil.which('desktop-file-validate'): run(['desktop-file-validate',menu])
+        if shutil.which('update-desktop-database'): run(['update-desktop-database','/usr/share/applications'])
+        if shutil.which('gtk-update-icon-cache'): run(['gtk-update-icon-cache','-f','-t','/usr/share/icons/hicolor'],check=False)
+        emit('progress','Starting and checking Hostman…',percent=85)
+        run(['systemctl','daemon-reload']);run(['systemctl','enable','--now','hostman-dashboard.service'])
+        run(['/usr/bin/python3',stage/'app/python/system.py','dashboard-restart'])
+        if states['hostman-dns.service']['active'] or (DATA/'dns-system.json').exists():
+            run(['systemctl','restart','hostman-dns.service'])
+            run(['/usr/bin/python3','-c','import sys;sys.path.insert(0,sys.argv[1]);from system import probe;probe()',stage/'app/python'])
+        if state['proxy']['enabled'] or states['hostman-proxy.service']['active']:
+            run(['systemctl','enable','--now','hostman-proxy.service'])
+        atomic_text(INSTALL/'installation.json',json.dumps({'version':info['version'],'installed':time.strftime('%Y-%m-%dT%H:%M:%SZ'),'backup':str(backup)},indent=2)+'\n')
+    except BaseException:
+        emit('log','Installation failed. Restoring the previous application and settings…')
+        for unit in UNITS: run(['systemctl','stop',unit],check=False)
+        if previous: link_current(previous)
+        else: (INSTALL/'current').unlink(missing_ok=True)
+        for path,item in saved.items(): restore_snapshot(path,item)
+        shutil.copy2(backup/'hosts',HOSTS_FILE)
+        if (backup/'state.json').exists(): shutil.copy2(backup/'state.json',DATA/'state.json')
+        else: (DATA/'state.json').unlink(missing_ok=True)
+        run(['systemctl','daemon-reload'],check=False)
+        for unit,value in states.items():
+            run(['systemctl','enable' if value['enabled'] else 'disable',unit],check=False)
+            if value['active']: run(['systemctl','start',unit],check=False)
+        shutil.rmtree(stage,ignore_errors=True);raise
+    # Remove superseded application releases only after the new services pass checks.
+    for old in (INSTALL/'releases').iterdir():
+        if old!=stage and old.is_dir() and not old.is_symlink(): shutil.rmtree(old)
+    for name in ('bin','lib','python','scripts','test','docs','dashboard'):
+        old=INSTALL/name
+        if old.is_dir() and not old.is_symlink(): shutil.rmtree(old)
+    for name in ('package.json','README.md','CHANGELOG.md','previous.txt'): (INSTALL/name).unlink(missing_ok=True)
+    emit('done','Hostman '+info['version']+' installed.',version=info['version'],backup=str(backup),percent=100)
+
+def worker(args):
+    if os.geteuid()!=0: raise ValueError('Administrator access is required for installation.')
+    if os.environ.get('HOSTMAN_DATA_DIR') or os.environ.get('HOSTMAN_HOSTS_FILE'): raise ValueError('Unset test path overrides before installing.')
+    distro=os_id()
+    if distro not in ('fedora','ubuntu'): raise ValueError('Supported systems: Fedora and Ubuntu.')
+    if not Path('/run/systemd/system').is_dir(): raise ValueError('A running systemd desktop installation is required.')
+    if args.port is not None and not 1024<=args.port<=65535: raise ValueError('Dashboard port must be 1024–65535.')
+    if INSTALL.is_symlink() or DATA.is_symlink(): raise ValueError('Hostman installation folders cannot be symlinks.')
+    INSTALL.mkdir(parents=True,exist_ok=True)
+    with (INSTALL/'install.lock').open('a') as lock:
+        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: raise ValueError('Another Hostman installation is already running.')
+        with tempfile.TemporaryDirectory(prefix='hostman-v2-',dir='/var/tmp') as folder:
+            work=Path(folder);source=work/'source';emit('progress','Preparing the installation package…',percent=5)
+            if args.source: info=copy_source(Path(args.source).resolve(),source)
+            elif args.offline:
+                archive=work/'release.zip';shutil.copyfile(args.offline,archive)
+                if archive.stat().st_size>MAX_ZIP: raise ValueError('Release ZIP is too large.')
+                info=safe_extract(archive,source)
+            else:
+                release,asset=latest_release();emit('progress','Downloading '+asset['name']+'…',percent=10)
+                archive=work/'release.zip';meta=download(asset['browser_download_url'],MAX_ZIP,archive)
+                if meta['size']!=asset['size']: raise ValueError('GitHub release size mismatch.')
+                digest=asset.get('digest')
+                if not digest or not re.fullmatch(r'sha256:[a-f0-9]{64}',digest,re.I) or digest[7:].lower()!=meta['sha256']: raise ValueError('GitHub SHA-256 verification failed or is unavailable. Publish a release asset with a SHA-256 digest.')
+                info=safe_extract(archive,source)
+                if version(info['version'])!=version(release['tag_name']): raise ValueError('Release tag and package version differ.')
+            dependencies(distro);install_source(Path(info['root']),work,distro,args.port)
+
+def create_shortcut():
+    result=subprocess.run(['xdg-user-dir','DESKTOP'],capture_output=True,text=True)
+    folder=Path(result.stdout.strip()) if result.returncode==0 and result.stdout.strip() else Path.home()/'Desktop'
+    if folder==Path.home(): raise ValueError('This desktop has no Desktop folder configured. The application menu entry is installed.')
+    folder.mkdir(parents=True,exist_ok=True);destination=folder/'hostman.desktop'
+    atomic_text(destination,desktop_entry(),0o755)
+    if shutil.which('gio'): subprocess.run(['gio','set',str(destination),'metadata::trusted','true'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    metadata=Path.home()/'.local/share/hostman/desktop-shortcut.json';atomic_text(metadata,json.dumps({'path':str(destination)}))
+    return destination
+
+def remove_shortcuts():
+    if os.geteuid()!=0: raise ValueError('Use sudo for removal.')
+    for user in pwd.getpwall():
+        if user.pw_uid<1000 or user.pw_uid>=65534: continue
+        home=Path(user.pw_dir).resolve();metadata=home/'.local/share/hostman/desktop-shortcut.json'
+        try:
+            path=Path(json.loads(metadata.read_text())['path'])
+            if path.name=='hostman.desktop' and path.parent.resolve().is_relative_to(home) and path.is_file() and 'X-Hostman=true' in path.read_text(): path.unlink()
+            metadata.unlink()
+        except (OSError,ValueError,KeyError): pass
+
+def gui(args):
+    import tkinter as tk
+    from tkinter import ttk, filedialog
+    if os.geteuid()==0: raise ValueError('Run the graphical installer as your normal user. It asks for administrator access when you click Install.')
+    win=tk.Tk(className='HostmanInstaller');win.title('Hostman v2 — ByDT Softwares');win.geometry('820x700');win.minsize(700,630);win.configure(bg='#e1f5fe')
+    style=ttk.Style(win);style.theme_use('clam')
+    style.configure('TFrame',background='#e1f5fe');style.configure('TLabel',background='#e1f5fe',foreground='#0f1115',font=('Sans',10))
+    style.configure('TCheckbutton',background='#e1f5fe');style.configure('TRadiobutton',background='#e1f5fe');style.configure('TButton',padding=9,font=('Sans',10,'bold'))
+    style.configure('Accent.TButton',background='#3ac0cd',foreground='#0f1115');style.configure('Horizontal.TProgressbar',background='#3ac0cd',troughcolor='#ffffff')
+    frame=ttk.Frame(win,padding=28);frame.pack(fill='both',expand=True)
+    ttk.Label(frame,text='BYDT SOFTWARES / LINUX',foreground='#25858e',font=('Sans',10,'bold')).pack(anchor='w')
+    ttk.Label(frame,text='Install Hostman v2.1',font=('Sans',28,'bold')).pack(anchor='w',pady=(8,4))
+    ttk.Label(frame,text='Manage hosts, DNS, proxy routes and optional Tailscale connections.',wraplength=740).pack(anchor='w')
+    desktop=os.environ.get('XDG_CURRENT_DESKTOP') or os.environ.get('DESKTOP_SESSION') or 'Linux desktop'
+    ttk.Label(frame,text='Desktop detected: '+desktop+'  •  Application-menu entry included',foreground='#55707c').pack(anchor='w',pady=(8,15))
+    source=Path(args.source).resolve() if args.source else SELF.parent.parent if not PINNED_TAG and (SELF.parent.parent/'app/package.json').is_file() and not SELF.is_relative_to(INSTALL) else None
+    choice=tk.StringVar(value='offline' if args.offline else 'source' if source else 'latest');offline=tk.StringVar(value=args.offline or '')
+    options=ttk.Frame(frame);options.pack(fill='x')
+    ttk.Radiobutton(options,text=('Download Hostman Desktop '+PINNED_TAG if PINNED_TAG else 'Latest published release from the linux branch'),variable=choice,value='latest').pack(anchor='w')
+    if source: ttk.Radiobutton(options,text='Included package — install the files from this ZIP',variable=choice,value='source').pack(anchor='w')
+    row=ttk.Frame(options);row.pack(fill='x');ttk.Radiobutton(row,text='Local release ZIP',variable=choice,value='offline').pack(side='left')
+    ttk.Entry(row,textvariable=offline).pack(side='left',fill='x',expand=True,padx=8)
+    def browse():
+        selected=filedialog.askopenfilename(parent=win,title='Choose Hostman Linux ZIP',filetypes=[('ZIP archives','*.zip')])
+        if selected: offline.set(selected);choice.set('offline')
+    ttk.Button(row,text='Browse',command=browse).pack(side='right')
+    shortcut=tk.BooleanVar(value=False);launch=tk.BooleanVar(value=True);port=tk.StringVar(value=str(args.port or 8090))
+    if args.port is None and Path('/var/lib/hostman/state.json').exists():
+        try: port.set(str(json.loads(Path('/var/lib/hostman/state.json').read_text())['dashboard']['port']))
+        except Exception: pass
+    ttk.Checkbutton(options,text='Create a desktop shortcut',variable=shortcut).pack(anchor='w',pady=(12,0))
+    ttk.Checkbutton(options,text='Open Hostman when setup finishes',variable=launch).pack(anchor='w')
+    row=ttk.Frame(options);row.pack(fill='x',pady=8);ttk.Label(row,text='Dashboard port').pack(side='left');ttk.Entry(row,textvariable=port,width=8).pack(side='left',padx=10)
+    ttk.Label(frame,text='Chromium and required runtimes are installed automatically. Existing program files are replaced; your hosts, settings and backups are kept. Your system may ask for an administrator password.',wraplength=735,foreground='#55707c').pack(anchor='w',pady=(4,12))
+    status=tk.StringVar(value='Ready to install.');ttk.Label(frame,textvariable=status,wraplength=735,font=('Sans',10,'bold')).pack(anchor='w')
+    bar=ttk.Progressbar(frame,maximum=100);bar.pack(fill='x',pady=10)
+    log=tk.Text(frame,height=7,bg='#0f1115',fg='#d4edf4',font=('Monospace',9),relief='flat',state='disabled',wrap='word');log.pack(fill='both',expand=True)
+    buttons=ttk.Frame(frame);buttons.pack(fill='x',pady=(16,0));events=queue.Queue();running=False;successful=False
+    def append(text):
+        log.configure(state='normal');log.insert('end',text+'\n');log.see('end');log.configure(state='disabled')
+    def close():
+        if running: status.set('Please wait while installation finishes.');return
+        win.destroy()
+    ttk.Button(buttons,text='Close',command=close).pack(side='right');win.protocol('WM_DELETE_WINDOW',close)
+    def start():
+        nonlocal running,successful
+        try:
+            number=int(port.get())
+            if not 1024<=number<=65535: raise ValueError('Choose a dashboard port from 1024 to 65535.')
+            command=['/usr/bin/python3','-I',str(SELF),'--worker','--port',str(number)]
+            if choice.get()=='source': command.extend(['--source',str(source)])
+            elif choice.get()=='offline':
+                path=Path(offline.get()).expanduser().resolve()
+                if not path.is_file(): raise ValueError('Choose a Hostman Linux release ZIP first.')
+                command.extend(['--offline',str(path)])
+            pkexec=shutil.which('pkexec')
+            if not pkexec: raise ValueError('Polkit is missing. Install pkexec (Ubuntu) or polkit (Fedora), then try again.')
+        except Exception as exc: status.set(str(exc));return
+        running=True;successful=False;install_button.configure(state='disabled');status.set('Waiting for administrator authorization…');bar['value']=0
+        def background():
+            try:
+                child=subprocess.Popen([pkexec,*command],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+                for line in child.stdout:
+                    try: events.put(json.loads(line))
+                    except ValueError: events.put({'kind':'log','text':line.rstrip()})
+                events.put({'kind':'exit','code':child.wait()})
+            except Exception as exc: events.put({'kind':'error','text':str(exc)});events.put({'kind':'exit','code':1})
+        threading.Thread(target=background,daemon=True).start()
+    install_button=ttk.Button(buttons,text='Install Hostman',style='Accent.TButton',command=start);install_button.pack(side='left')
+    def open_app(): subprocess.Popen(['/usr/local/bin/hostman-gui'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
+    open_button=ttk.Button(buttons,text='Open Hostman',command=open_app)
+    def pump():
+        nonlocal running,successful
+        while True:
+            try: event=events.get_nowait()
+            except queue.Empty: break
+            kind=event.get('kind');text=event.get('text','')
+            if kind in ('progress','error','done'): status.set(text)
+            if kind=='done': successful=True;open_button.pack(side='left',padx=10)
+            if 'percent' in event: bar['value']=event['percent']
+            if text: append(text)
+            if kind=='exit':
+                running=False;install_button.configure(state='normal')
+                if successful and event.get('code')==0:
+                    if shortcut.get():
+                        try: append('Desktop shortcut: '+str(create_shortcut()))
+                        except Exception as exc: append('Shortcut could not be created: '+str(exc));status.set('Installed. Desktop shortcut needs attention; see log.')
+                    if launch.get(): open_app()
+                else: successful=False;status.set('Installation did not complete. Your earlier installation was retained or restored. See the log.');append('Installer exit code: '+str(event.get('code')))
+        win.after(100,pump)
+    win.after(100,pump);win.mainloop()
+
+def main():
+    global ARGS
+    parser=argparse.ArgumentParser(description='Hostman single-file graphical Linux installer')
+    parser.add_argument('--worker','--headless',action='store_true',dest='worker',help='Install without the GUI (requires root)')
+    parser.add_argument('--source',help='Install a local Linux package directory')
+    parser.add_argument('--offline',help='Install a local release ZIP')
+    parser.add_argument('--port',type=int,help='Dashboard port; existing value is preserved if omitted in headless mode')
+    parser.add_argument('--release-info',action='store_true',help='Print latest Linux release metadata without installing')
+    parser.add_argument('--remove-shortcuts',action='store_true',help=argparse.SUPPRESS)
+    ARGS=parser.parse_args()
+    if ARGS.source and ARGS.offline: parser.error('Choose --source or --offline.')
+    if ARGS.release_info:
+        release,asset=latest_release();print(json.dumps({'release':release,'asset':asset}));return
+    if ARGS.remove_shortcuts: remove_shortcuts();return
+    if ARGS.worker: worker(ARGS)
+    else: gui(ARGS)
+
+if __name__=='__main__':
+    try: main()
+    except Exception as exc: emit('error',str(exc));sys.exit(1)

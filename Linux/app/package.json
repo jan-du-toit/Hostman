@@ -1,0 +1,25 @@
+{
+  "name": "@bydt-softwares/hostman",
+  "version": "2.1.1",
+  "description": "Linux hosts, DNS and reverse proxy manager by ByDT Softwares",
+  "type": "module",
+  "bin": {
+    "hostman": "bin/hostman.mjs",
+    "hostmanager": "bin/hostman.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node bin/hostman.mjs"
+  },
+  "license": "MIT",
+  "author": "ByDT Softwares <info@bydt-softwares.co.za>",
+  "os": [
+    "linux"
+  ],
+  "bugs": {
+    "email": "info@bydt-softwares.co.za"
+  }
+}
