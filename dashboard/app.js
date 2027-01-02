@@ -5,9 +5,9 @@ async function api(path,fields){
   const response=await fetch('/api/'+path,{method:fields?'POST':'GET',headers:fields?{'Content-Type':'application/json','X-Hostman-CSRF':csrf}:{},body:fields?JSON.stringify(fields):undefined});
   const data=await response.json();if(!response.ok){if(response.status===401&&path!=='login')showLogin();throw new Error(data.error||'Request failed');}return data;
 }
-function showLogin(){$('login-view').hidden=false;$('dashboard-view').hidden=true;$('logout').hidden=true;$('user-name').textContent='';csrf='';settingsLoaded=false;}
-function showDashboard(user){$('login-view').hidden=true;$('dashboard-view').hidden=false;$('logout').hidden=false;$('user-name').textContent=user;}
-function toast(message,error=false){const box=$('toast');box.textContent=message;box.className=error?'error-toast':'';box.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>box.hidden=true,6000);}
+function showLogin(){if(typeof histories!=='undefined')histories.clear();$('operations').replaceChildren();document.body.classList.remove('signed-in');$('detail').close();$('login-view').hidden=false;$('dashboard-view').hidden=true;$('logout').hidden=true;$('user-name').textContent='';csrf='';settingsLoaded=false;}
+function showDashboard(user){$('login-view').hidden=true;$('dashboard-view').hidden=false;$('logout').hidden=false;$('user-name').textContent=user;document.body.classList.add('signed-in');}
+function toast(message,error=false){const box=$('toast');box.textContent=message;box.className=error?'error-toast':'';box.hidden=false;animateIn(box);clearTimeout(toast.timer);toast.timer=setTimeout(async()=>{const timer=toast.timer;await animateOut(box);if(timer===toast.timer)box.hidden=true;},4700);}
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
 function actionButton(text,callback,cls=''){const button=node('button',text,'action '+cls);button.type='button';button.addEventListener('click',()=>run(callback));return button;}
 async function run(callback){try{await callback();await loadState();}catch(error){toast(error.message,true);}}
@@ -50,8 +50,10 @@ async function loadState(forceSettings=false){
     state=await api('state');const counts=state.stats?.counts||{},recent=state.stats&&Date.now()-Date.parse(state.stats.updated)<10000;
     $('resolver-status').textContent=recent?'Running':'Stopped';$('resolver-status').style.color=recent?'#299b83':'#79858c';
     $('resolver-detail').textContent=state.priority?'System DNS priority enabled':'System DNS priority disabled';
-    $('record-count').textContent=state.data.entries.filter(e=>e.enabled&&state.data.groups[e.group]).length;
+    const apps=Object.entries(inventory?.policies||{}).filter(([id,options])=>options.dnsRecord&&installed(id)?.state==='running');
+    $('record-count').textContent=state.data.entries.filter(e=>e.enabled&&state.data.groups[e.group]).length+apps.length;
     $('query-count').textContent=counts.total||0;$('local-count').textContent='Local answers: '+(counts.local||0);$('blocked-count').textContent=counts.blocked||0;$('rule-count').textContent=(state.data.dns.blocks||[]).length+' blocking rules';
+    $('lan-error').textContent=state.stats?.networkError||'';
     $('dashboard-port').textContent=state.data.dashboard?.port||8090;
     renderGroups();renderRecords();renderBlocking();renderQueries();
     if(!settingsLoaded||forceSettings){const form=$('resolver-form');form.elements.upstreams.value=state.data.dns.upstreams.join('\n');form.elements.ttl.value=state.data.dns.ttl;form.elements.timeoutMs.value=state.data.dns.timeoutMs;form.elements.logging.checked=state.data.dns.logging!==false;settingsLoaded=true;}
@@ -59,17 +61,22 @@ async function loadState(forceSettings=false){
 }
 $('login-form').addEventListener('submit',async event=>{
   event.preventDefault();const form=event.currentTarget,button=form.querySelector('button');button.disabled=true;$('login-error').textContent='';
-  try{const data=await api('login',{username:form.elements.username.value.trim(),password:form.elements.password.value});csrf=data.csrf;form.elements.password.value='';showDashboard(data.user);await loadState();}
+  try{const data=await api('login',{username:form.elements.username.value.trim(),password:form.elements.password.value});csrf=data.csrf;form.elements.password.value='';showDashboard(data.user);await openWorkspace();}
   catch(error){$('login-error').textContent=error.message;form.elements.password.value='';}finally{button.disabled=false;}
 });
 $('logout').addEventListener('click',()=>run(async()=>{await api('logout',{});showLogin();}));
-$('refresh').addEventListener('click',()=>run(()=>loadState(true)));
 $('record-search').addEventListener('input',()=>{if(state)renderRecords();});$('cancel-edit').addEventListener('click',resetRecord);
 $('record-form').addEventListener('submit',event=>{event.preventDefault();run(async()=>{const form=event.currentTarget,fields={host:form.elements.host.value.trim(),ip:form.elements.ip.value.trim(),group:form.elements.group.value,comment:form.elements.comment.value};const key=form.elements.key.value;if(key)fields.key=key;await mutate(key?'set':'add',fields);resetRecord();});});
 $('group-form').addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;run(async()=>{await mutate('group',{action:'create',name:form.elements.name.value.trim()});form.reset();});});
 $('block-form').addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;run(async()=>{await mutate('dns-block',{domain:form.elements.domain.value.trim()});form.reset();});});
 $('resolver-form').addEventListener('submit',event=>{event.preventDefault();run(async()=>{const f=event.currentTarget.elements;await mutate('dns-config',{upstreams:f.upstreams.value.split(/[\s,]+/).filter(Boolean),ttl:Number(f.ttl.value),timeoutMs:Number(f.timeoutMs.value),logging:f.logging.checked});});});
 for(const button of document.querySelectorAll('[data-service]'))button.addEventListener('click',()=>run(async()=>{button.disabled=true;try{await api('service',{action:button.dataset.service});toast('DNS service action completed.');}finally{button.disabled=false;}}));
-for(const button of document.querySelectorAll('[data-tab]'))button.addEventListener('click',()=>{for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b===button);for(const section of document.querySelectorAll('.tab-content'))section.hidden=section.id!=='tab-'+button.dataset.tab;});
-api('session').then(async identity=>{csrf=identity.csrf;showDashboard(identity.user);await loadState();}).catch(showLogin);
-setInterval(()=>{if(csrf)loadState().catch(error=>toast(error.message,true));},5000);
+for(const button of document.querySelectorAll('[data-tab]'))button.addEventListener('click',()=>{for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b===button);for(const section of document.querySelectorAll('.tab-content'))section.hidden=section.id!=='tab-'+button.dataset.tab;animateIn($('tab-'+button.dataset.tab));});
+async function openWorkspace(){
+  try{await loadState();}catch(e){toast(e.message,true);}
+  if(csrf)await startWorkspace();
+}
+document.addEventListener('DOMContentLoaded',()=>{
+  api('session').then(async identity=>{csrf=identity.csrf;showDashboard(identity.user);await openWorkspace();}).catch(showLogin);
+});
+setInterval(()=>{if(csrf&&!$('dns-tools').hidden)loadState().catch(error=>toast(error.message,true));},5000);

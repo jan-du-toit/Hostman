@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.1.0 (unreleased)
+
+- Renamed Your DNS to DNS and added opt-in LAN access with client IPv4 rules and optional MAC checks.
+- Added private .hostman DNS answers and HTTP routing by app name.
+- Added Linux app settings and a daily update timer with startup checks.
+- Added linkding, FreshRSS and IT-Tools, bringing the Library to 15 apps.
+
+## 2.0.1 (development build)
+
+- Added live CPU, memory, network and disk charts with a minute of history.
+- Added confirmed container deletion and reconnection to Caddy on reinstall.
+- Added step and overall progress indicators with estimates of time remaining.
+- Added dashboard animations, reduced motion support and cached upstream logos.
+
+## 2.0.0 (development build)
+
+- Added Linux Desktop and CLI setup with Docker Engine and optional CLI web GUI.
+- Added the twelve-service Library, GitHub details, SQLite collection and local
+  Docker lifecycle and resource monitoring.
+- Added optional Caddy reverse proxying and moved legacy DNS tools behind Settings.
+- Included project credits and upstream license texts alongside Hostman's MIT license.
+
 ## 1.2.0
 
 - `hostman uninstall`, with DNS restoration, service cleanup and optional managed-host removal.

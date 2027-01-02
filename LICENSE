@@ -19,3 +19,10 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-------------------------------------------------------------------------------
+Third-party acknowledgments (outside the MIT license above)
+
+The Hostman Library references separate projects. Their authors retain their
+rights and their own licenses apply. See docs/THIRD-PARTY-NOTICES.md for the
+project credits, source links and license texts included with Hostman.

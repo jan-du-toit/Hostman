@@ -43,7 +43,7 @@ certificates and administrator access. Setup uses an installed Node.js 22+ or
 downloads a verified Node.js 22 runtime. Desktop uses Tk, Polkit and Chromium.
 Internet access is required for downloads and any missing dependencies.
 
-## Try a local hostname
+## Optional DNS setup
 
 For a development server already listening on port 3000, run the following.
 
@@ -71,7 +71,9 @@ Sign in with a Linux administrator account. On a fresh CLI installation, enable
 the optional dashboard with `sudo hostman dashboard enable`. System DNS changes
 only when you enable DNS priority.
 
-## Updates and support
+With DNS tools enabled, the dashboard lets you manage names, groups, upstream servers, blocking rules and
+DNS controls. It also shows recent activity when query logging is enabled. You
+can rerun the setup command whenever you want to change your choices.
 
 Back up your hosts file and settings before upgrading. Use the same edition as
 your current installation. Run `hostman update --check` on a GitHub release
@@ -79,4 +81,66 @@ build, then follow the [update instructions](USER-GUIDE.md#update-and-uninstall)
 
 [User guide](USER-GUIDE.md) · [Release notes](RELEASE-NOTES.md) · [Build and publish](PUBLISHING.md)
 
-[ByDT Softwares](mailto:info@bydt-softwares.co.za) · [MIT license](LICENSE)
+| What you want to do | Command |
+| --- | --- |
+| See your names and addresses | `hostman list` |
+| See all hosts-file entries | `hostman list --all` |
+| Add a name for a network device | `hostman add files.test 192.168.1.50` |
+| Change its address | `hostman set files.test --ip 192.168.1.60` |
+| Temporarily turn off a name | `hostman disable files.test` |
+| Turn it back on | `hostman enable files.test` |
+| Remove a name | `hostman remove files.test` |
+| Check your installation | `hostman doctor` |
+| Check for an update | `hostman update --check` |
+| Install the latest update | `hostman update` |
+| Remove Hostman | `hostman uninstall` |
+| See every command | `hostman help` |
+
+Replace the sample IP addresses with the addresses of your own devices. For
+custom local names, use an ending such as `.test` to avoid replacing a real
+website's address.
+
+## Updates and backups
+
+`hostman update` checks the latest published Hostman release and asks before
+installing it. Your names, groups, settings and backups are kept. You cannot use
+this command to choose an older version.
+
+Hostman automatically backs up changes to your hosts and saved settings. Restore
+only when you want to return to an earlier state: a backup restores the **whole
+hosts file and Hostman's saved settings**, not just one name. The
+`hostman help` command lists the export and restore options.
+
+Collection membership, app preferences and LAN access rules live in
+`/var/lib/hostman/library.sqlite3` on Linux. Back up that file and the Docker
+volumes separately. Also retain the matching `network.json` routing snapshot.
+Hosts backups only cover hosts and resolver configuration.
+
+## Remove Hostman
+
+Run `hostman uninstall` from an Administrator terminal on Windows, or
+`sudo hostman uninstall` on Fedora/Ubuntu. Confirm when asked.
+
+Hostman restores the previous DNS settings before removing itself. It leaves
+Docker Engine, containers, volumes and the SQLite collection in place. Stop
+services you no longer want running before uninstalling. Your saved
+hosts entries and backups remain unless you choose to remove managed entries
+with `--remove-hosts`. Windows users can also remove Hostman through
+**Settings → Apps → Installed apps**.
+
+## More help
+
+- [Installation guide](docs/INSTALLERS.md)
+- [Library and self-hosting guide](docs/LIBRARY.md)
+- [What's new](CHANGELOG.md)
+- [Report a problem](https://github.com/jan-du-toit/Hostman/issues)
+
+Hostman is made by **ByDT Softwares** and distributed under the [MIT License](LICENSE).
+
+## Library licensing review
+
+The [Library guide](docs/LIBRARY.md) covers fifteen services and links to upstream container instructions.
+
+See [project credits and licenses](docs/THIRD-PARTY-NOTICES.md) for the
+upstream terms. Hostman's MIT license permits modification and redistribution,
+including commercial use, provided you keep its copyright and permission notice.
