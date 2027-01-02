@@ -1,172 +1,85 @@
 # Hostman
 
-**Self-host apps on Linux and give them a name on your network.**
+**Linux hosts, DNS and reverse proxy management for Ubuntu and Fedora.**
 
-[Install](#install-on-linux) · [App catalog](docs/LIBRARY.md) · [Network setup](docs/NETWORK.md) · [Command reference](#common-commands) · [MIT license](LICENSE)
+Give local services readable names, check how applications resolve them, and route
+HTTP requests to the right port. Hostman works in a terminal or through a desktop
+dashboard. Both editions use the same hosts records and service settings.
 
-Hostman runs open-source apps using Docker Engine. Pick an app, install it,
-and watch live CPU, memory, network and disk charts. Give it a private address
-like `http://uptime-kuma.hostman/` and choose which devices can connect.
+## Install 2.1.1
 
-![Hostman showing two live services, their private addresses and resource usage](docs/images/hosting.png)
+Open **Releases** on GitHub and select **Hostman v2.1.1**. Pick one edition and
+one installation method. The standalone scripts download the matching ZIP and
+check its size, SHA-256 digest and package version before installation.
 
-**2.1.0 development build** · ByDT Softwares · Fedora and Ubuntu
+| Edition | Best for | Full package | Standalone installer |
+| --- | --- | --- | --- |
+| CLI | Servers and terminal users | `Hostman-v2.1.1-CLI.zip` | `install-cli.sh` |
+| Desktop | Workstations with a graphical session | `Hostman-v2.1.1-Desktop.zip` | `install-desktop.sh` |
 
-| Workspace | What you can do |
-| --- | --- |
-| **Hosting** | Open, start, stop, restart or delete apps. Manage DNS names and daily updates. |
-| **My stuff** | Save apps in a local SQLite collection and reinstall them later. |
-| **Library** | Browse 15 apps, check upstream releases and review licenses. |
-| **DNS** | Manage hosts, groups, blocking rules, allowed devices and query activity. Show this tab in Settings. |
+For a ZIP, extract it and open a terminal in the extracted folder. For a
+standalone installer, open a terminal in the download folder. Check the SHA-256
+value in the release notes and review the script before running it.
 
-## Install on Linux
-
-Use a systemd-based Fedora or Ubuntu host. Extract the Linux Desktop or CLI
-ZIP, enter its folder and run `sudo bash setup-linux.sh`. In a source checkout
-the same command asks which edition to install.
-
-| Edition | Source install command | What opens |
-| --- | --- | --- |
-| Desktop | `sudo bash setup-linux.sh --desktop` | A Hostman launcher opens the local dashboard in a GTK/WebKit window. |
-| CLI | `sudo bash setup-linux.sh --cli` | Run `sudo hostman` in a terminal. Setup asks whether to enable the local web GUI. |
-
-Use `--cli --web-gui` or `--cli --no-web-gui` for unattended installs. A fresh
-unattended install defaults to CLI with the GUI off. Updates keep your edition
-and dashboard choice. Both editions install missing Docker Engine packages,
-enable the local daemon and use its system socket. No Docker Desktop subscription
-is needed on Linux. The installer leaves system DNS priority unchanged.
-
-When enabled, the GUI listens on **http://localhost:8090** by default. Sign
-in with a system administrator account. Run the Desktop launcher as your normal
-user. To enable the GUI later, run `sudo hostman dashboard enable`.
-The dashboard controls the local Docker daemon with administrative privileges.
-Keep it on loopback. To use the GUI from another computer, forward the port
-over SSH.
-
-## Start your first service
-
-1. Open **Library**, select Memos and review the GitHub release and license.
-2. Select **Get**. This adds Memos to **My stuff** without downloading an image.
-3. Choose whether to enable **Auto updates** and **Add Hostman DNS record**.
-   Both start off. Select **Install** to pull the image and create its persistent volume.
-4. Follow the current step and overall progress bars. The time remaining is an
-   estimate based on Docker layer events and completed steps.
-5. Open **Hosting** to start, stop or restart Memos. The live charts track CPU,
-   memory, network traffic and disk I/O. Hover over a chart to inspect a sample.
-   Allow time for first startup.
-
-The same workflow works in a terminal.
+**CLI**
 
 ```bash
-hostman library
-hostman library memos
-sudo hostman get memos
-sudo hostman my-stuff
-sudo hostman install memos
-sudo hostman hosting
-sudo hostman stop memos
-sudo hostman start memos
+sudo bash install-cli.sh
+hostman version
 ```
 
-To remove Memos, choose **Delete** in Hosting and confirm, or run
-`sudo hostman delete memos --yes`. Hostman removes the container and its
-writable layer. Changes outside the named volumes are lost. The volumes,
-image and My stuff entry remain available for reinstallation.
-
-Open Memos at http://127.0.0.1:15230 on the host. Keep the service local until
-you finish onboarding. See [the catalog](docs/LIBRARY.md) for service-specific
-setup, including Matrix and Home Assistant.
-
-**Settings** lets you show or hide DNS tools without changing the system
-resolver. To use a reverse proxy, start a service, select **Set up Caddy**,
-get it, and choose the running service to forward to. Switch the proxy off
-or on under Settings. This initial configuration supports one local HTTP
-upstream at http://127.0.0.1:18181.
-
-## Use a .hostman address
-
-Choose **Hosting → App settings → Add Hostman DNS record** and save.
-For local browsing, use Hostman as the computer's DNS resolver. For other
-devices, open **DNS → Network access**, select the server's private IPv4
-address and allow individual clients. Set those devices' DNS server to that
-address. Open `http://memos.hostman/` in a browser.
-
-LAN sharing allows **all enabled app addresses** over plain HTTP for the
-listed clients. Use a trusted LAN, configure accounts first and keep the
-dashboard local. See [Network setup and updates](docs/NETWORK.md) for firewall
-ports, MAC matching, backups and CLI examples.
-
-## Windows
-
-The existing Windows installer and DNS commands remain available. The new
-edition selector, desktop launcher and automated Docker Engine setup target
-Linux. Windows hosting requires a compatible Docker CLI and a Linux daemon
-accessible to the account running Hostman. The Windows installer does not
-install Docker Desktop or accept subscription terms.
-
-## Open the menu
-
-On Windows, right-click Terminal or PowerShell and choose **Run as administrator**,
-then enter:
-
-```powershell
-hostman
-```
-
-On Fedora or Ubuntu, enter:
+**Desktop**
 
 ```bash
-sudo hostman
+bash install-desktop.sh
 ```
 
-Choose an option by typing its number. You can add, edit, enable, disable and
-remove names, manage groups, check your setup, update Hostman or uninstall it.
-The menu stays open until you choose Exit.
+Start Desktop as your normal user. Choose **Included package** in the extracted
+ZIP or use the download option in the standalone script. Approve the system
+prompt, then open **Hostman** from the applications menu.
 
-You can run `hostman list` or `hostman help` without administrator access. Changes
-to your computer's hosts or DNS settings need administrator access.
+Both editions require a running systemd installation, Bash, Python 3.9+, CA
+certificates and administrator access. Setup uses an installed Node.js 22+ or
+downloads a verified Node.js 22 runtime. Desktop uses Tk, Polkit and Chromium.
+Internet access is required for downloads and any missing dependencies.
 
 ## Optional DNS setup
 
-DNS is the system that turns names into addresses. Hostman's optional DNS mode
-checks your local names and blocking rules, then asks another DNS server about
-names it does not know. Installing Hostman does not switch this mode on.
-
-On Fedora or Ubuntu:
+For a development server already listening on port 3000, run the following.
 
 ```bash
-sudo hostman dns setup
+sudo hostman add app.test 127.0.0.1
+hostman doctor app.test --port 3000
 ```
 
-On Windows, use an Administrator terminal:
+Open [app.test:3000](http://app.test:3000) in your browser. To remove the entry,
+run `sudo hostman remove app.test`.
 
-```powershell
-hostman dns setup
-```
+## Everyday tasks
 
-The setup questions cover:
+| Task | Command |
+| --- | --- |
+| Review managed records | `hostman list` |
+| Configure local DNS and blocking | `sudo hostman dns setup` |
+| Route a local HTTP hostname | `sudo hostman proxy add api.test http://127.0.0.1:3000` |
+| Check the local Tailscale client | `hostman tailscale status` |
+| Follow service errors | `sudo hostman log -error -tail` |
+| See all commands | `hostman help` |
 
-- **Upstream servers:** the DNS servers used for other names. Press Enter to keep
-  the suggested addresses if you do not need a particular network DNS server.
-- **TTL:** how long other software may remember a local DNS answer. Keep the
-  suggested value if you are unsure.
-- **Query activity:** whether to keep a short list of recent DNS lookups.
-- **Dashboard:** answer `y` if you want to manage DNS in your browser.
-- **Dashboard port:** press Enter to use `8090`, or choose a different number.
-- **DNS priority:** answer `y` to use Hostman for normal DNS lookups on this computer.
-
-If you enabled the dashboard, open **http://localhost:8090** on the same computer.
-Sign in with your **system administrator username and password**. On Windows,
-use your account password, not your Windows Hello PIN.
+The dashboard listens on [127.0.0.1:8090](http://127.0.0.1:8090) by default.
+Sign in with a Linux administrator account. On a fresh CLI installation, enable
+the optional dashboard with `sudo hostman dashboard enable`. System DNS changes
+only when you enable DNS priority.
 
 With DNS tools enabled, the dashboard lets you manage names, groups, upstream servers, blocking rules and
 DNS controls. It also shows recent activity when query logging is enabled. You
 can rerun the setup command whenever you want to change your choices.
 
-## Common commands
+Back up your hosts file and settings before upgrading. Use the same edition as
+your current installation. Run `hostman update --check` on a GitHub release
+build, then follow the [update instructions](USER-GUIDE.md#update-and-uninstall).
 
-These examples use Windows syntax. On Fedora or Ubuntu, add `sudo` before commands
-that change settings. You can also perform these tasks from the menu.
+[User guide](USER-GUIDE.md) · [Release notes](RELEASE-NOTES.md) · [Build and publish](PUBLISHING.md)
 
 | What you want to do | Command |
 | --- | --- |

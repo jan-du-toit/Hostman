@@ -1,0 +1,18 @@
+[Unit]
+Description=Hostman authenticated controller by ByDT Softwares
+After=network.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/opt/hostman/runtime/node /opt/hostman/current/app/bin/hostman.mjs dashboard serve
+Environment=HOSTMAN_PYTHON=/usr/bin/python3
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
